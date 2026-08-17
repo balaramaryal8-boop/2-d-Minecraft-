@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>2D Minecraft Survival - Mobs & Health</title>
+  <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #111; color: #fff; font-family: monospace; text-align: center; overflow: hidden; }
+    #ui { background: #222; padding: 10px; display: flex; justify-content: center; align-items: center; gap: 15px; }
+    input, button { padding: 8px 12px; font-family: monospace; font-size: 14px; border: 1px solid #555; background: #333; color: #fff; border-radius: 4px; }
+    button { cursor: pointer; background: #4a752c; font-weight: bold; }
+    button:hover { background: #5c9337; }
+    #canvas-container { position: relative; width: 800px; height: 500px; margin: 10px auto; border: 3px solid #444; }
+    canvas { background: #87CEEB; display: block; }
+    #hotbar { margin-top: 5px; display: flex; justify-content: center; gap: 8px; }
+    .slot { width: 40px; height: 40px; border: 2px solid #555; display: flex; justify-content: center; align-items: center; font-weight: bold; cursor: pointer; background: #333; }
+    .slot.selected { border-color: #fff; background: #555; }
+  </style>
+</head>
+<body>
+
+  <div id="ui">
+    <button onclick="hostGame()">Host Game</button>
+    <span>OR</span>
+    <input type="text" id="joinId" maxlength="5" placeholder="5-Char ID" style="text-transform:uppercase; width:100px;">
+    <button onclick="joinGame()">Join Game</button>
+    <span id="status">Status: Disconnected</span>
+  </div>
+
+  <div id="canvas-container">
+    <canvas id="game" width="800" height="500"></canvas>
+  </div>
+
+  <div id="hotbar">
+    <div class="slot selected" onclick="selectBlock(1)">1: Grass</div>
+    <div class="slot" onclick="selectBlock(2)">2: Dirt</div>
+    <div class="slot" onclick="selectBlock(3)">3: Stone</div>
+    <div class="slot" onclick="selectBlock(4)">4: Wood</div>
+    <div class="slot" onclick="selectBlock(5)">5: Leaves</div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const TILE = 20, COLS = 40, ROWS = 25;
+    const COLORS = { 0: null, 1: '#5c9337', 2: '#8B4513', 3: '#808080', 4: '#A0522D', 5: '#2E8B57' };
+
+    let grid = Array(ROWS).fill(0).map(() => Array(COLS).fill(0));
+    let localPlayer = { x: 200, y: 100, vx: 0, vy: 0, hp: 100, color: '#ff4444', isHost: false };
+    let remotePlayer = null;
+    let mobs = [];
+    let selectedBlock = 1, peer = null, conn = null;
+
+    function generateWorld() {
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          if (r > 18) grid[r][c] = 3;
+          else if (r > 14) grid[r][c] = 2;
+          else if (r === 14) grid[r][c] = 1;
+        }
+      }
+    }
+    generateWorld();
+
+    function makeId() {
+      const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+      let res = '';
+      for (let i = 0; i < 5; i++) res += chars.charAt(Math.floor(Math.random() * chars.length));
+      return res;
+    }
+
+    function hostGame() {
+      const id = makeId();
+      localPlayer.isHost = true;
+      peer = new Peer('mc2d-' + id);
+      document.getElementById('status').innerText = 'Room ID: ' + id + ' (Waiting...)';
+      
+      mobs.push({ id: 1, x: 100, y: 200, hp: 50, vx: 0, vy: 0 });
+      mobs.push({ id: 2, x: 600, y: 200, hp: 50, vx: 0, vy: 0 });
+
+      peer.on('connection', c => {
+        conn = c;
+        setupConn();
+        conn.on('open', () => conn.send({ type: 'world', grid, mobs }));
+      });
+    }
+
+    function joinGame() {
+      const id = document.getElementById('joinId').value.toUpperCase();
+      if (id.length !== 5) return alert('ID must be 5 characters');
+      peer = new Peer();
+      peer.on('open', () => {
+        conn = peer.connect('mc2d-' + id);
+        setupConn();
+      });
+    }
+
+    function setupConn() {
+      document.getElementById('status').innerText = 'Status: Connected!';
+      remotePlayer = { x: 200, y: 100, hp: 100 };
+      conn.on('data', data => {
+        if (data.type === 'world') { grid = data.grid; mobs = data.mobs || []; }
+        if (data.type === 'block') grid[data.r][data.c] = data.val;
+        if (data.type === 'move') { remotePlayer.x = data.x; remotePlayer.y = data.y; remotePlayer.hp = data.hp; }
+        if (data.type === 'mobs') mobs = data.mobs;
+        if (data.type === 'attackMob') {
+          let m = mobs.find(mob => mob.id === data.mobId);
+          if (m) { m.hp -= 15; if (m.hp <= 0) mobs = mobs.filter(mob => mob.id !== data.mobId); }
+        }
+      });
+    }
+
+    const keys = {};
+    window.addEventListener('keydown', e => {
+      keys[e.code] = true;
+      if (e.key >= '1' && e.key <= '5') selectBlock(parseInt(e.key));
+    });
+    window.addEventListener('keyup', e => keys[e.code] = false);
+
+    function selectBlock(type) {
+      selectedBlock = type;
+      document.querySelectorAll('.slot').forEach((s, i) => s.classList.toggle('selected', i + 1 === type));
+    }
+
+    canvas.addEventListener('mousedown', e => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+
+      if (e.button === 0) {
+        for (let m of mobs) {
+          if (Math.abs(m.x - mx) < 25 && Math.abs(m.y - my) < 25) {
+            m.hp -= 15;
+            if (conn) conn.send({ type: 'attackMob', mobId: m.id });
+            return;
+          }
+        }
+      }
+
+      const c = Math.floor(mx / TILE);
+      const r = Math.floor(my / TILE);
+      if (r >= 0 && r < ROWS && c >= 0 && c < COLS) {
+        const val = e.button === 0 ? 0 : selectedBlock;
+        grid[r][c] = val;
+        if (conn) conn.send({ type: 'block', r, c, val });
+      }
+    });
+    canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+    function update() {
+      if (keys['KeyA'] || keys['ArrowLeft']) localPlayer.vx = -3;
+      else if (keys['KeyD'] || keys['ArrowRight']) localPlayer.vx = 3;
+      else localPlayer.vx = 0;
+
+      if ((keys['KeyW'] || keys['Space']) && localPlayer.onGround) localPlayer.vy = -8;
+
+      localPlayer.vy += 0.4;
+      localPlayer.x += localPlayer.vx;
+      localPlayer.y += localPlayer.vy;
+
+      let r = Math.floor((localPlayer.y + 20) / TILE);
+      let c = Math.floor((localPlayer.x + 10) / TILE);
+      if (r >= 0 && r < ROWS && c >= 0 && c < COLS && grid[r][c] !== 0) {
+        localPlayer.y = (r * TILE) - 20;
+        localPlayer.vy = 0;
+        localPlayer.onGround = true;
+      } else {
+        localPlayer.onGround = false;
+      }
+
+      if (localPlayer.isHost) {
+        mobs.forEach(m => {
+          let target = localPlayer;
+          if (remotePlayer && Math.hypot(remotePlayer.x - m.x, remotePlayer.y - m.y) < Math.hypot(localPlayer.x - m.x, localPlayer.y - m.y)) {
+            target = remotePlayer;
+          }
+          
+          m.vx = target.x > m.x ? 1 : -1;
+          m.vy += 0.4;
+          m.x += m.vx;
+          m.y += m.vy;
+
+          let mr = Math.floor((m.y + 20) / TILE);
+          let mc = Math.floor((m.x + 10) / TILE);
+          if (mr >= 0 && mr < ROWS && mc >= 0 && mc < COLS && grid[mr][mc] !== 0) {
+            m.y = (mr * TILE) - 20;
+            m.vy = 0;
+          }
+
+          if (Math.hypot(localPlayer.x - m.x, localPlayer.y - m.y) < 18) {
+            localPlayer.hp = Math.max(0, localPlayer.hp - 0.5);
+          }
+        });
+
+        mobs = mobs.filter(m => m.hp > 0);
+
+        if (conn && conn.open) conn.send({ type: 'mobs', mobs });
+      }
+
+      if (localPlayer.hp <= 0) {
+        alert("You died! Respawning...");
+        localPlayer.hp = 100;
+        localPlayer.x = 200;
+        localPlayer.y = 100;
+      }
+
+      if (conn && conn.open) conn.send({ type: 'move', x: localPlayer.x, y: localPlayer.y, hp: localPlayer.hp });
+    }
+
+    function drawHealthBar(x, y, hp, maxHp = 100) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(x - 2, y - 10, 24, 5);
+      ctx.fillStyle = '#00ff00';
+      ctx.fillRect(x - 2, y - 10, (hp / maxHp) * 24, 5);
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          if (grid[r][c] !== 0) {
+            ctx.fillStyle = COLORS[grid[r][c]];
+            ctx.fillRect(c * TILE, r * TILE, TILE, TILE);
+            ctx.strokeStyle = 'rgba(0,0,0,0.1)';
+            ctx.strokeRect(c * TILE, r * TILE, TILE, TILE);
+          }
+        }
+      }
+
+      mobs.forEach(m => {
+        ctx.fillStyle = '#2d7d32';
+        ctx.fillRect(m.x, m.y, 16, 20);
+        drawHealthBar(m.x, m.y, m.hp, 50);
+      });
+
+      ctx.fillStyle = localPlayer.color;
+      ctx.fillRect(localPlayer.x, localPlayer.y, 16, 20);
+      drawHealthBar(localPlayer.x, localPlayer.y, localPlayer.hp);
+
+      if (remotePlayer) {
+        ctx.fillStyle = '#3388ff';
+        ctx.fillRect(remotePlayer.x, remotePlayer.y, 16, 20);
+        drawHealthBar(remotePlayer.x, remotePlayer.y, remotePlayer.hp);
+      }
+    }
+
+    function loop() { update(); draw(); requestAnimationFrame(loop); }
+    loop();
+  </script>
+</body>
+</html>
